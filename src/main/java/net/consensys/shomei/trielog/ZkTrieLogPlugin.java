@@ -15,14 +15,14 @@
 package net.consensys.shomei.trielog;
 
 import net.consensys.shomei.blocktracing.ZkBlockImportTracerProvider;
+import net.consensys.shomei.cli.ShomeiCliOptions;
 import net.consensys.shomei.context.ShomeiContext;
 import net.consensys.shomei.context.ShomeiContext.ShomeiContextImpl;
 
-import java.util.Optional;
-
 import com.google.auto.service.AutoService;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
 import org.hyperledger.besu.plugin.services.BlockImportTracerProvider;
 import org.hyperledger.besu.plugin.services.BlockchainService;
 import org.hyperledger.besu.plugin.services.PicoCLIOptions;
@@ -35,51 +35,57 @@ public class ZkTrieLogPlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(ZkTrieLogPlugin.class);
   private static final String NAME = "shomei";
   private static ShomeiContext ctx = ShomeiContextImpl.getOrCreate();
+  private ZkTrieLogService trieLogService;
+  private ZkBlockImportTracerProvider tracerProvider;
 
   @Override
-  public void register(final ServiceManager serviceManager) {
-    LOG.info("Registering ZkTrieLog plugin");
-
+  public void defineOptions(final PicoCLIOptions options) {
     LOG.debug("Adding command line params");
-    final Optional<PicoCLIOptions> cmdlineOptions = serviceManager.getService(PicoCLIOptions.class);
+    options.addPicoCLIOptions(NAME, ctx.getCliOptions());
+  }
 
-    if (cmdlineOptions.isEmpty()) {
-      throw new IllegalStateException(
-          "Expecting a PicoCLI options to register CLI options with, but none found.");
-    }
+  @Override
+  public void register(final RegistrationContext context) {
+    LOG.info("Registering ZkTrieLog plugin");
+    final ShomeiCliOptions options = ctx.getCliOptions();
+    validate(options);
 
-    cmdlineOptions.get().addPicoCLIOptions(NAME, ctx.getCliOptions());
-    ShomeiContext ctx = ShomeiContextImpl.getOrCreate();
     ZkTrieLogFactory trieLogFactory = new ZkTrieLogFactory(ctx);
-    ZkTrieLogService trieLogService = new ZkTrieLogService(ctx);
+    trieLogService = new ZkTrieLogService(ctx);
     ctx.setZkTrieLogService(trieLogService);
     ctx.setZkTrieLogFactory(trieLogFactory);
 
-    serviceManager.addService(TrieLogService.class, trieLogService);
+    context.registerService(TrieLogService.class, trieLogService);
 
-    var blockchainService =
-        serviceManager
-            .getService(BlockchainService.class)
-            .orElseThrow(() -> new RuntimeException("No BlockchainService available"));
-
-    // associated worldstate updater... get from Hub???? wtf.
-
-    ZkBlockImportTracerProvider tracerProvider =
-        new ZkBlockImportTracerProvider(ctx, blockchainService);
-
-    if (ctx.getCliOptions().enableZkTracer) {
+    if (options.enableZkTracer) {
+      tracerProvider = new ZkBlockImportTracerProvider(ctx);
       ctx.setBlockImportTraceProvider(tracerProvider);
-      serviceManager.addService(BlockImportTracerProvider.class, tracerProvider);
+      context.registerService(BlockImportTracerProvider.class, tracerProvider);
     }
   }
 
   @Override
-  public void start() {
-    // no-op
+  public void start(final StartContext context) {
+    if (tracerProvider != null) {
+      // BlockchainService is a start-phase service: hand it to the provider published in register()
+      tracerProvider.init(context.getBesuService(BlockchainService.class));
+    }
   }
 
   @Override
   public void stop() {
-    // no-op
+    if (trieLogService != null) {
+      trieLogService.close();
+    }
+  }
+
+  private static void validate(final ShomeiCliOptions options) {
+    if (options.zkTraceComparisonMask > 0 && !options.enableZkTracer) {
+      throw new IllegalArgumentException(
+          ShomeiCliOptions.OPTION_SHOMEI_ZKTRACE_COMPARISON_MODE
+              + " requires "
+              + ShomeiCliOptions.OPTION_SHOMEI_ENABLE_ZKTRACER
+              + "=true");
+    }
   }
 }

@@ -14,54 +14,71 @@
  */
 package net.consensys.shomei.rpc;
 
-import net.consensys.shomei.context.ShomeiContext;
-import net.consensys.shomei.context.ShomeiContext.ShomeiContextImpl;
+import net.consensys.shomei.rpc.methods.PluginRpcMethod;
 import net.consensys.shomei.rpc.methods.ShomeiGetTrieLog;
 import net.consensys.shomei.rpc.methods.ShomeiGetTrieLogMetadata;
 import net.consensys.shomei.rpc.methods.ShomeiGetTrieLogsByRange;
+import net.consensys.shomei.trielog.ZkTrieLogFactory;
 
 import java.util.List;
 
 import com.google.auto.service.AutoService;
 import org.hyperledger.besu.plugin.BesuPlugin;
-import org.hyperledger.besu.plugin.ServiceManager;
-import org.hyperledger.besu.plugin.services.RpcEndpointService;
+import org.hyperledger.besu.plugin.RegistrationContext;
+import org.hyperledger.besu.plugin.StartContext;
+import org.hyperledger.besu.plugin.services.RpcEndpointRegistry;
+import org.hyperledger.besu.plugin.services.TrieLogService;
+import org.hyperledger.besu.plugin.services.trielogs.TrieLogFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 @AutoService(BesuPlugin.class)
 public class BesuShomeiRpcPlugin implements BesuPlugin {
   private static final Logger LOG = LoggerFactory.getLogger(BesuShomeiRpcPlugin.class);
-  private final ShomeiContext ctx = ShomeiContextImpl.getOrCreate();
+  private final ShomeiGetTrieLogsByRange getTrieLogsByRange = new ShomeiGetTrieLogsByRange();
+  private final ShomeiGetTrieLog getTrieLog = new ShomeiGetTrieLog();
+  private final ShomeiGetTrieLogMetadata getTrieLogMetadata = new ShomeiGetTrieLogMetadata();
 
   @Override
-  public void register(final ServiceManager serviceManager) {
+  public void register(final RegistrationContext context) {
     LOG.debug("Registering RPC plugins");
-    var methods =
-        List.of(
-            new ShomeiGetTrieLogsByRange(ctx),
-            new ShomeiGetTrieLog(ctx),
-            new ShomeiGetTrieLogMetadata(ctx));
-    serviceManager
-        .getService(RpcEndpointService.class)
-        .ifPresent(
-            rpcEndpointService ->
-                methods.stream()
-                    .forEach(
-                        method -> {
-                          LOG.info(
-                              "Registering RPC plugin endpoint {}_{}",
-                              method.getNamespace(),
-                              method.getName());
-
-                          rpcEndpointService.registerRPCEndpoint(
-                              method.getNamespace(), method.getName(), method::execute);
-                        }));
+    final List<PluginRpcMethod> methods =
+        List.of(getTrieLogsByRange, getTrieLog, getTrieLogMetadata);
+    final RpcEndpointRegistry rpcEndpointRegistry =
+        context.getBesuService(RpcEndpointRegistry.class);
+    methods.forEach(
+        method -> {
+          LOG.info(
+              "Registering RPC plugin endpoint {}_{}", method.getNamespace(), method.getName());
+          rpcEndpointRegistry.registerRPCEndpoint(
+              method.getNamespace(), method.getName(), method::execute);
+        });
   }
 
   @Override
-  public void start() {
-    // no-op
+  public void start(final StartContext context) {
+    // ZkTrieLogPlugin publishes the trielog service during registration. Besu refuses calls to
+    // these methods until every plugin's start() has returned, so wiring them here is in time.
+    final TrieLogService trieLogService =
+        context
+            .getPluginService(TrieLogService.class)
+            .orElseThrow(
+                () ->
+                    new IllegalStateException(
+                        "shomei RPC methods need ZkTrieLogPlugin, which is not loaded"));
+    final TrieLogFactory trieLogFactory =
+        trieLogService
+            .getTrieLogFactory()
+            .orElseThrow(
+                () -> new IllegalStateException("TrieLogService provides no TrieLogFactory"));
+    if (!(trieLogFactory instanceof ZkTrieLogFactory zkTrieLogFactory)) {
+      throw new IllegalStateException(
+          "shomei RPC methods need a ZkTrieLogFactory, found "
+              + trieLogFactory.getClass().getName());
+    }
+    getTrieLogsByRange.init(trieLogService, zkTrieLogFactory);
+    getTrieLog.init(trieLogService, zkTrieLogFactory);
+    getTrieLogMetadata.init(trieLogService);
   }
 
   @Override

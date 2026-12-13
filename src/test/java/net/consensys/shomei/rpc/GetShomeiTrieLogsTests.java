@@ -16,7 +16,6 @@ package net.consensys.shomei.rpc;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
 import net.consensys.shomei.context.ShomeiContext;
@@ -25,7 +24,6 @@ import net.consensys.shomei.rpc.methods.ShomeiGetTrieLog;
 import net.consensys.shomei.rpc.methods.ShomeiGetTrieLogsByRange;
 import net.consensys.shomei.trielog.PluginTrieLogLayer;
 import net.consensys.shomei.trielog.ZkTrieLogFactory;
-import net.consensys.shomei.trielog.ZkTrieLogService;
 
 import java.util.List;
 import java.util.Map;
@@ -39,6 +37,7 @@ import io.vertx.junit5.VertxExtension;
 import io.vertx.junit5.VertxTestContext;
 import org.apache.tuweni.bytes.Bytes;
 import org.hyperledger.besu.datatypes.Hash;
+import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogProvider;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -53,7 +52,8 @@ public class GetShomeiTrieLogsTests {
 
   @Mock TrieLogProvider mockProvider;
   ShomeiContext ctx = TestShomeiContext.create();
-  ZkTrieLogService trieLogService = spy(new ZkTrieLogService(ctx));
+  @Mock TrieLogService trieLogService;
+  ZkTrieLogFactory trieLogFactory = new ZkTrieLogFactory(ctx);
 
   PluginTrieLogLayer mockLayer =
       new PluginTrieLogLayer(
@@ -71,11 +71,12 @@ public class GetShomeiTrieLogsTests {
 
   @BeforeEach
   public void setup(Vertx vertx, VertxTestContext testContext) {
-    ctx.setZkTrieLogService(trieLogService).setZkTrieLogFactory(new ZkTrieLogFactory(ctx));
+    final ShomeiGetTrieLogsByRange getTrieLogsByRange = new ShomeiGetTrieLogsByRange();
+    getTrieLogsByRange.init(trieLogService, trieLogFactory);
+    final ShomeiGetTrieLog getTrieLog = new ShomeiGetTrieLog();
+    getTrieLog.init(trieLogService, trieLogFactory);
 
-    verticle =
-        new MockJsonRpcHttpVerticle(
-            List.of(new ShomeiGetTrieLogsByRange(ctx), new ShomeiGetTrieLog(ctx)));
+    verticle = new MockJsonRpcHttpVerticle(List.of(getTrieLogsByRange, getTrieLog));
     // start verticle
     vertx.deployVerticle(verticle).onComplete(testContext.succeedingThenComplete());
     client = WebClient.create(vertx);
@@ -157,10 +158,7 @@ public class GetShomeiTrieLogsTests {
         response -> {
           // Add assertions for the expected result
           var res = response.getString("result");
-          assertThat(res)
-              .isEqualTo(
-                  Bytes.wrap(trieLogService.getTrieLogFactory().get().serialize(mockLayer))
-                      .toHexString());
+          assertThat(res).isEqualTo(Bytes.wrap(trieLogFactory.serialize(mockLayer)).toHexString());
         });
   }
 

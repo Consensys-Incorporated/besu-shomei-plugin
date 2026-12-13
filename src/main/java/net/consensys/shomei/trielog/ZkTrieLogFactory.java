@@ -28,11 +28,9 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Suppliers;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
 import org.apache.tuweni.units.bigints.UInt256;
@@ -61,12 +59,13 @@ public class ZkTrieLogFactory implements TrieLogFactory {
 
   private static final Logger LOG = LoggerFactory.getLogger(ZkTrieLogFactory.class);
   private final ShomeiContext ctx;
-  private final Supplier<Integer> comparisonFeatureMask;
 
   public ZkTrieLogFactory(ShomeiContext ctx) {
     this.ctx = ctx;
-    // defer for late bound config
-    comparisonFeatureMask = Suppliers.memoize(() -> ctx.getCliOptions().zkTraceComparisonMask);
+  }
+
+  private int comparisonFeatureMask() {
+    return ctx.getCliOptions().zkTraceComparisonMask;
   }
 
   @Override
@@ -77,21 +76,21 @@ public class ZkTrieLogFactory implements TrieLogFactory {
     var codeToUpdate = accumulator.getCodeToUpdate();
     var storageToUpdate = accumulator.getStorageToUpdate();
 
-    if (comparisonFeatureMask.get() > 0) {
+    if (comparisonFeatureMask() > 0) {
       LOG.debug(
           "comparing ZkTrieLog with ZkTracer for block {}:{}",
           blockHeader.getNumber(),
           blockHeader.getBlockHash());
       var hubSeenDiff =
           ctx.getBlockImportTraceProvider().compareWithTrace(blockHeader, accumulator);
-      if (isEnabled(comparisonFeatureMask.get(), DECORATE_FROM_HUB)) {
+      if (isEnabled(comparisonFeatureMask(), DECORATE_FROM_HUB)) {
         accountsToUpdate =
             decorateAccounts(
                 accountsToUpdate, hubSeenDiff.foundInHub().adressesDiff(), accumulator);
         storageToUpdate =
             decorateStorage(storageToUpdate, hubSeenDiff.foundInHub().storageDiff(), accumulator);
       }
-      if (isEnabled(comparisonFeatureMask.get(), FILTER_FROM_HUB)) {
+      if (isEnabled(comparisonFeatureMask(), FILTER_FROM_HUB)) {
         accountsToUpdate =
             filterAccounts(accountsToUpdate, hubSeenDiff.notFoundInHub().adressesDiff());
         storageToUpdate = filterStorage(storageToUpdate, hubSeenDiff.notFoundInHub().storageDiff());
@@ -109,7 +108,7 @@ public class ZkTrieLogFactory implements TrieLogFactory {
         (Map<Address, LogTuple<Bytes>>) codeToUpdate,
         (Map<Address, Map<StorageSlotKey, LogTuple<UInt256>>>) storageToUpdate,
         true,
-        Optional.of(comparisonFeatureMask.get()));
+        Optional.of(comparisonFeatureMask()));
   }
 
   /* safe map decorator, in case the map we are provided is immutable */

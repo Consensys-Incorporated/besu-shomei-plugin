@@ -62,8 +62,9 @@ import org.hyperledger.besu.ethereum.core.BlockDataGenerator;
 import org.hyperledger.besu.ethereum.core.BlockchainSetupUtil;
 import org.hyperledger.besu.ethereum.core.Transaction;
 import org.hyperledger.besu.ethereum.core.TransactionReceipt;
+import org.hyperledger.besu.ethereum.core.plugins.PluginProvidedServices;
+import org.hyperledger.besu.ethereum.mainnet.BlockExecutionContext;
 import org.hyperledger.besu.ethereum.mainnet.BlockProcessor;
-import org.hyperledger.besu.plugin.ServiceManager;
 import org.hyperledger.besu.plugin.data.BlockHeader;
 import org.hyperledger.besu.plugin.services.BlockImportTracerProvider;
 import org.hyperledger.besu.plugin.services.BlockchainService;
@@ -96,7 +97,8 @@ public class ZkBlockImportTracerProviderTest {
     lenient()
         .when(mockBlockchainService.getHardforkId(any()))
         .thenReturn(HardforkId.MainnetHardforkId.OSAKA);
-    comparator = spy(new ZkBlockImportTracerProvider(testContext, mockBlockchainService));
+    comparator = spy(new ZkBlockImportTracerProvider(testContext));
+    comparator.init(mockBlockchainService);
   }
 
   @Test
@@ -276,14 +278,10 @@ public class ZkBlockImportTracerProviderTest {
   @Test
   public void assertTrieLogContainsHubStateOnNewContractSload() {
     testContext.getCliOptions().zkTraceComparisonMask = 15;
-    var mockPluginServiceManager = mock(ServiceManager.class);
 
-    // setup mock plugin service manager zktrielogfactory:
+    // setup plugin-provided zktrielogfactory:
     var zkTrieLogService = mock(ZkTrieLogService.class);
     var zkTrieLogFactoryImpl = spy(new ZkTrieLogFactory(testContext));
-    doAnswer(__ -> Optional.of(zkTrieLogService))
-        .when(mockPluginServiceManager)
-        .getService(TrieLogService.class);
     doAnswer(__ -> Optional.of(zkTrieLogFactoryImpl)).when(zkTrieLogService).getTrieLogFactory();
     AtomicReference<TrieLog> capturedTrieLog = new AtomicReference<>();
     doAnswer(
@@ -296,9 +294,16 @@ public class ZkBlockImportTracerProviderTest {
         .create(any(TrieLogAccumulator.class), any(BlockHeader.class));
 
     when(mockBlockchainService.getChainId()).thenReturn(Optional.of(BigInteger.valueOf(59144L)));
-    var zkTracerProviderSpy =
-        spy(new ZkBlockImportTracerProvider(testContext, mockBlockchainService));
+    var zkTracerProviderSpy = spy(new ZkBlockImportTracerProvider(testContext));
+    zkTracerProviderSpy.init(mockBlockchainService);
     testContext.setBlockImportTraceProvider(zkTracerProviderSpy);
+
+    // the services this plugin publishes during registration, as Besu sees them
+    final PluginProvidedServices pluginServices =
+        PluginProvidedServices.of(
+            Map.of(
+                TrieLogService.class, zkTrieLogService,
+                BlockImportTracerProvider.class, zkTracerProviderSpy));
 
     // Set up test world state and blockchain
     final BlockchainSetupUtil setupUtil =
@@ -307,7 +312,7 @@ public class ZkBlockImportTracerProviderTest {
                 this.getClass().getClassLoader().getResource("zktestGenesis.json"),
                 BlockTestUtil.class.getClassLoader().getResource("chain.blocks")),
             DataStorageFormat.BONSAI,
-            mockPluginServiceManager);
+            pluginServices);
     final Blockchain blockchain = setupUtil.getBlockchain();
     final MutableWorldState worldState = setupUtil.getWorldArchive().getWorldState();
 
@@ -315,10 +320,7 @@ public class ZkBlockImportTracerProviderTest {
 
     // setup zktracerprovider plugin service
     AtomicReference<ZkTracer> capturedTracer = new AtomicReference<>();
-    doAnswer(__ -> Optional.of(zkTracerProviderSpy))
-        .when(mockPluginServiceManager)
-        .getService(BlockImportTracerProvider.class);
-    doAnswer(__ -> mockPluginServiceManager).when(spyProtocolContext).getPluginServiceManager();
+    doAnswer(__ -> pluginServices).when(spyProtocolContext).getPluginProvidedServices();
     doAnswer(
             invocation -> {
               BlockAwareOperationTracer tracer =
@@ -372,7 +374,13 @@ public class ZkBlockImportTracerProviderTest {
             .getBlockProcessor();
 
     final BlockProcessingResult result =
-        processor.processBlock(spyProtocolContext, blockchain, worldState, block);
+        processor.processBlock(
+            BlockExecutionContext.builder()
+                .protocolContext(spyProtocolContext)
+                .worldState(worldState)
+                .block(block)
+                .blockAccessList(Optional.empty())
+                .build());
 
     // Assert transaction is present
     assertEquals(1, result.getReceipts().size());

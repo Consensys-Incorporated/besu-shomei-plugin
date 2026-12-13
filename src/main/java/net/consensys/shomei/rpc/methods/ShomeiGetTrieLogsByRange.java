@@ -14,19 +14,23 @@
  */
 package net.consensys.shomei.rpc.methods;
 
-import net.consensys.shomei.context.ShomeiContext;
 import net.consensys.shomei.rpc.response.TrieLogJson;
+import net.consensys.shomei.trielog.ZkTrieLogFactory;
 
 import java.util.stream.Collectors;
 
+import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.rpc.PluginRpcRequest;
 
 @SuppressWarnings("unused")
 public class ShomeiGetTrieLogsByRange implements PluginRpcMethod {
-  private final ShomeiContext ctx;
+  private volatile TrieLogService trieLogService;
+  private volatile ZkTrieLogFactory trieLogFactory;
 
-  public ShomeiGetTrieLogsByRange(ShomeiContext ctx) {
-    this.ctx = ctx;
+  /** Wires the services this method uses. Called from the plugin's start(). */
+  public void init(final TrieLogService trieLogService, final ZkTrieLogFactory trieLogFactory) {
+    this.trieLogService = trieLogService;
+    this.trieLogFactory = trieLogFactory;
   }
 
   @Override
@@ -45,13 +49,20 @@ public class ShomeiGetTrieLogsByRange implements PluginRpcMethod {
     var params = rpcRequest.getParams();
     Long blockNumberFrom = Long.parseLong(params[0].toString());
     Long blockNumberTo = Long.parseLong(params[1].toString());
-
-    return ctx
-        .getTrieLogService()
+    return trieLogService()
         .getTrieLogProvider()
         .getTrieLogsByRange(blockNumberFrom, blockNumberTo)
         .stream()
-        .map(z -> new TrieLogJson(z, ctx.getZkTrieLogFactory()))
+        .map(z -> new TrieLogJson(z, trieLogFactory))
         .collect(Collectors.toList());
+  }
+
+  private TrieLogService trieLogService() {
+    final TrieLogService service = trieLogService;
+    if (service == null) {
+      throw new IllegalStateException(
+          getNamespace() + "_" + getName() + " used before the plugin's start phase wired it");
+    }
+    return service;
   }
 }

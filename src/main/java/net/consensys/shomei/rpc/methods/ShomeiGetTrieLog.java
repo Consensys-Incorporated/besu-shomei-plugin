@@ -14,16 +14,20 @@
  */
 package net.consensys.shomei.rpc.methods;
 
-import net.consensys.shomei.context.ShomeiContext;
+import net.consensys.shomei.trielog.ZkTrieLogFactory;
 
 import org.apache.tuweni.bytes.Bytes;
+import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.rpc.PluginRpcRequest;
 
 public class ShomeiGetTrieLog implements PluginRpcMethod {
-  private final ShomeiContext ctx;
+  private volatile TrieLogService trieLogService;
+  private volatile ZkTrieLogFactory trieLogFactory;
 
-  public ShomeiGetTrieLog(ShomeiContext ctx) {
-    this.ctx = ctx;
+  /** Wires the services this method uses. Called from the plugin's start(). */
+  public void init(final TrieLogService trieLogService, final ZkTrieLogFactory trieLogFactory) {
+    this.trieLogService = trieLogService;
+    this.trieLogFactory = trieLogFactory;
   }
 
   @Override
@@ -41,11 +45,19 @@ public class ShomeiGetTrieLog implements PluginRpcMethod {
     // todo separate param parsing into method
     var params = rpcRequest.getParams();
     Long blockNumber = Long.parseLong(params[0].toString());
-
-    return ctx.getTrieLogService()
+    return trieLogService()
         .getTrieLogProvider()
         .getTrieLogLayer(blockNumber)
-        .map(t -> Bytes.wrap(ctx.getZkTrieLogFactory().serializeWithoutMetadata(t)).toHexString())
+        .map(t -> Bytes.wrap(trieLogFactory.serializeWithoutMetadata(t)).toHexString())
         .orElse("");
+  }
+
+  private TrieLogService trieLogService() {
+    final TrieLogService service = trieLogService;
+    if (service == null) {
+      throw new IllegalStateException(
+          getNamespace() + "_" + getName() + " used before the plugin's start phase wired it");
+    }
+    return service;
   }
 }

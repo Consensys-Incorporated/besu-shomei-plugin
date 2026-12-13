@@ -44,10 +44,11 @@ public class ZkTrieLogObserver
   private boolean isSyncing;
   private static long timeSinceLastLog = System.currentTimeMillis();
 
+  private final Vertx vertx;
   private final WebClient webClient;
 
   public ZkTrieLogObserver(final ShomeiContext ctx) {
-    Vertx vertx = Vertx.vertx();
+    this.vertx = Vertx.vertx();
     WebClientOptions options = new WebClientOptions();
     this.webClient = WebClient.create(vertx, options);
     this.shomeiHttpHost = ctx.getCliOptions().shomeiHttpHost;
@@ -111,6 +112,19 @@ public class ZkTrieLogObserver
         addedEvent.layer().getBlockHash(),
         isSyncing,
         Bytes.wrap(rlpBytes).toHexString());
+  }
+
+  /**
+   * Closes the HTTP client and the Vert.x instance behind it. Never throws, since it runs from the
+   * plugin's stop().
+   */
+  public void close() {
+    try {
+      webClient.close();
+      vertx.close();
+    } catch (final RuntimeException e) {
+      LOG.warn("Failed to close the shomei HTTP client", e);
+    }
   }
 
   @Override

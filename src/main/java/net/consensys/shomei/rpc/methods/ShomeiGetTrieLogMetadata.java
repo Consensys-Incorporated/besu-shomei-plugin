@@ -14,16 +14,17 @@
  */
 package net.consensys.shomei.rpc.methods;
 
-import net.consensys.shomei.context.ShomeiContext;
 import net.consensys.shomei.trielog.PluginTrieLogLayer;
 
+import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.rpc.PluginRpcRequest;
 
 public class ShomeiGetTrieLogMetadata implements PluginRpcMethod {
-  private final ShomeiContext ctx;
+  private volatile TrieLogService trieLogService;
 
-  public ShomeiGetTrieLogMetadata(ShomeiContext ctx) {
-    this.ctx = ctx;
+  /** Wires the service this method uses. Called from the plugin's start(). */
+  public void init(final TrieLogService trieLogService) {
+    this.trieLogService = trieLogService;
   }
 
   @Override
@@ -40,12 +41,20 @@ public class ShomeiGetTrieLogMetadata implements PluginRpcMethod {
   public Object execute(PluginRpcRequest rpcRequest) {
     var params = rpcRequest.getParams();
     Long blockNumber = Long.parseLong(params[0].toString());
-
-    return ctx.getTrieLogService()
+    return trieLogService()
         .getTrieLogProvider()
         .getTrieLogLayer(blockNumber)
         .filter(t -> t instanceof PluginTrieLogLayer)
         .map(t -> (PluginTrieLogLayer) t)
         .orElse(null);
+  }
+
+  private TrieLogService trieLogService() {
+    final TrieLogService service = trieLogService;
+    if (service == null) {
+      throw new IllegalStateException(
+          getNamespace() + "_" + getName() + " used before the plugin's start phase wired it");
+    }
+    return service;
   }
 }
