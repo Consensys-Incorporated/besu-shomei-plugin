@@ -26,7 +26,6 @@ import net.consensys.linea.plugins.config.LineaL1L2BridgeSharedConfiguration;
 import net.consensys.linea.zktracer.ZkTracer;
 import net.consensys.shomei.context.ShomeiContext;
 
-import java.math.BigInteger;
 import java.util.Collections;
 import java.util.Deque;
 import java.util.HashMap;
@@ -35,12 +34,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedDeque;
-import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.google.common.base.Suppliers;
 import com.google.common.collect.Sets;
 import org.apache.tuweni.bytes.Bytes;
 import org.apache.tuweni.bytes.Bytes32;
@@ -68,37 +65,58 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
   private static final int MAX_TRACER_HISTORY_SIZE = 5;
 
   private final Deque<HeaderTracerTuple> tracerHistory = new ConcurrentLinkedDeque<>();
-  private final BlockchainService blockchainService;
-  private final Supplier<Optional<BigInteger>> chainIdSupplier;
-  private final Supplier<Integer> featureMask;
-  private final Supplier<Integer> skipTraceUntil;
-  private final Supplier<Boolean> enableZkTracing;
+  private volatile BlockchainService blockchainService;
+  private final ShomeiContext ctx;
 
-  public ZkBlockImportTracerProvider(
-      final ShomeiContext ctx, final BlockchainService blockchainService) {
+  public ZkBlockImportTracerProvider(final ShomeiContext ctx) {
+    this.ctx = ctx;
+  }
+
+  /**
+   * Supplies the start-phase {@link BlockchainService}. Besu accepts this provider only during
+   * registration, while the service exists only from the plugin's start phase, so the plugin calls
+   * this once from {@code start()}.
+   *
+   * @param blockchainService the blockchain service
+   */
+  public void init(final BlockchainService blockchainService) {
     this.blockchainService = blockchainService;
-    // defer to suppliers for late bound configs and services
-    this.chainIdSupplier = Suppliers.memoize(blockchainService::getChainId);
-    this.skipTraceUntil = Suppliers.memoize(() -> ctx.getCliOptions().zkSkipTraceUntil);
-    this.featureMask = Suppliers.memoize(() -> ctx.getCliOptions().zkTraceComparisonMask);
-    this.enableZkTracing = Suppliers.memoize(() -> ctx.getCliOptions().enableZkTracer);
+  }
+
+  private BlockchainService blockchainService() {
+    final BlockchainService service = blockchainService;
+    if (service == null) {
+      throw new IllegalStateException(
+          "ZkBlockImportTracerProvider used before the plugin's start phase supplied BlockchainService");
+    }
+    return service;
+  }
+
+  private int skipTraceUntil() {
+    return ctx.getCliOptions().zkSkipTraceUntil;
+  }
+
+  private int featureMask() {
+    return ctx.getCliOptions().zkTraceComparisonMask;
   }
 
   @Override
   public synchronized BlockAwareOperationTracer getBlockImportTracer(
       final BlockHeader blockHeader) {
     // if blockheader is prior to the configured skip-until param, return no_tracing
-    if (!enableZkTracing.get() || (skipTraceUntil.get() > blockHeader.getNumber())) {
+    if (skipTraceUntil() > blockHeader.getNumber()) {
       return BlockAwareOperationTracer.NO_TRACING;
     }
 
     final HardforkId.MainnetHardforkId forkId =
-        (HardforkId.MainnetHardforkId) blockchainService.getHardforkId(blockHeader);
+        (HardforkId.MainnetHardforkId) blockchainService().getHardforkId(blockHeader);
     final ZkTracer zkTracer =
         new TrackingWrappedZkTracer(
             fromMainnetHardforkIdToTracerFork(forkId),
             LineaL1L2BridgeSharedConfiguration.EMPTY,
-            chainIdSupplier.get().orElseThrow(() -> new RuntimeException("Chain Id unavailable")),
+            blockchainService()
+                .getChainId()
+                .orElseThrow(() -> new RuntimeException("Chain Id unavailable")),
             (h, t) -> {
               synchronized (ZkBlockImportTracerProvider.this) {
                 tracerHistory.addLast(new HeaderTracerTuple(h, t));
@@ -187,7 +205,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
         storageToUpdate.size());
 
     // First pass: check hubSeen -> storageToUpdate
-    if (anyEnabled(featureMask.get(), HUB_TO_ACCUMULATOR, DECORATE_FROM_HUB)) {
+    if (anyEnabled(featureMask(), HUB_TO_ACCUMULATOR, DECORATE_FROM_HUB)) {
       hubSeenStorage.forEach(
           (address, hubSlots) -> {
             var accumulatorSlots = storageToUpdate.get(address);
@@ -201,7 +219,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
                           hubSlots.stream()
                               .map(Bytes32::toShortHexString)
                               .collect(Collectors.joining(","))));
-              if (anyEnabled(featureMask.get(), DECORATE_FROM_HUB)) {
+              if (anyEnabled(featureMask(), DECORATE_FROM_HUB)) {
                 // add all hubSeenSlots for this address to diff map:
                 hubStorageFoundDiff.put(address, hubSlots);
               }
@@ -223,7 +241,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
                                   address.getBytes().toHexString(),
                                   slot.toHexString())));
               // add missing hubSeenSlots for this address to diff map
-              if (!missingSlots.isEmpty() && anyEnabled(featureMask.get(), DECORATE_FROM_HUB)) {
+              if (!missingSlots.isEmpty() && anyEnabled(featureMask(), DECORATE_FROM_HUB)) {
                 hubStorageFoundDiff.put(address, missingSlots);
               }
             }
@@ -231,7 +249,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
     }
 
     // Second pass: check storageToUpdate -> hubSeen
-    if (anyEnabled(featureMask.get(), ACCUMULATOR_TO_HUB)) {
+    if (anyEnabled(featureMask(), ACCUMULATOR_TO_HUB)) {
       storageToUpdate.forEach(
           (address, accumulatorSlots) -> {
             var hubSlots = hubSeenStorage.get(address);
@@ -243,7 +261,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
                         "block {} accumulator storage account {} is missing from hub seen storage modifications",
                         blockHeader.getNumber(),
                         address.getBytes().toHexString());
-                    if (anyEnabled(featureMask.get(), FILTER_FROM_HUB)) {
+                    if (anyEnabled(featureMask(), FILTER_FROM_HUB)) {
                       // add all accumulator slots for this address to diff map:
                       hubStorageMissingDiff.put(
                           address,
@@ -267,7 +285,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
                       .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
 
               // add missing hubSeenSlots for this address to accumulator
-              if (!missingSlots.isEmpty() && anyEnabled(featureMask.get(), DECORATE_FROM_HUB)) {
+              if (!missingSlots.isEmpty() && anyEnabled(featureMask(), DECORATE_FROM_HUB)) {
                 hubStorageMissingDiff.put(
                     address,
                     missingSlots.keySet().stream()
@@ -325,7 +343,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
         accountsToUpdate.size());
 
     // Accounts in hubSeen but missing from accountsToUpdate
-    if (anyEnabled(featureMask.get(), HUB_TO_ACCUMULATOR, DECORATE_FROM_HUB)) {
+    if (anyEnabled(featureMask(), HUB_TO_ACCUMULATOR, DECORATE_FROM_HUB)) {
       Sets.difference(hubSeenAddresses, accountsToUpdate.keySet())
           .forEach(
               hubAddress -> {
@@ -335,14 +353,14 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
                             "block {} hub seen account {} is missing from accumulator updated addresses",
                             blockHeader.getNumber(),
                             hubAddress.getBytes().toHexString()));
-                if (anyEnabled(featureMask.get(), DECORATE_FROM_HUB)) {
+                if (anyEnabled(featureMask(), DECORATE_FROM_HUB)) {
                   hubAccountsFoundDiff.add(hubAddress);
                 }
               });
     }
 
     // Accounts in accountsToUpdate but missing from hubSeen
-    if (anyEnabled(featureMask.get(), ACCUMULATOR_TO_HUB, FILTER_FROM_HUB)) {
+    if (anyEnabled(featureMask(), ACCUMULATOR_TO_HUB, FILTER_FROM_HUB)) {
 
       Sets.difference(accountsToUpdate.keySet(), hubSeenAddresses)
           .forEach(
@@ -354,7 +372,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
                             blockHeader.getNumber(),
                             accountAddress.getBytes().toHexString(),
                             accountDiffString(accountsToUpdate.get(accountAddress))));
-                if (anyEnabled(featureMask.get(), FILTER_FROM_HUB)) {
+                if (anyEnabled(featureMask(), FILTER_FROM_HUB)) {
                   hubAccountsMissingDiff.add(accountAddress);
                 }
               });
@@ -370,7 +388,7 @@ public class ZkBlockImportTracerProvider implements BlockImportTracerProvider {
    */
   @VisibleForTesting
   void alert(final Runnable logLambda) {
-    if (anyEnabled(featureMask.get(), MISMATCH_LOGGING)) {
+    if (anyEnabled(featureMask(), MISMATCH_LOGGING)) {
       logLambda.run();
     }
   }

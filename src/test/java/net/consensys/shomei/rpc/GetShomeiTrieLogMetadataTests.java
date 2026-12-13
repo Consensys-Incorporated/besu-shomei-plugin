@@ -15,17 +15,12 @@
 package net.consensys.shomei.rpc;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
-import net.consensys.shomei.context.ShomeiContext;
-import net.consensys.shomei.context.TestShomeiContext;
 import net.consensys.shomei.rpc.methods.ShomeiGetTrieLogMetadata;
 import net.consensys.shomei.trielog.PluginTrieLogLayer;
 import net.consensys.shomei.trielog.TrieLogValue;
 import net.consensys.shomei.trielog.ZkAccountValue;
-import net.consensys.shomei.trielog.ZkTrieLogFactory;
-import net.consensys.shomei.trielog.ZkTrieLogService;
 
 import java.util.HashMap;
 import java.util.List;
@@ -45,6 +40,7 @@ import org.hyperledger.besu.datatypes.Address;
 import org.hyperledger.besu.datatypes.Hash;
 import org.hyperledger.besu.datatypes.StorageSlotKey;
 import org.hyperledger.besu.datatypes.Wei;
+import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLog;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogProvider;
 import org.junit.jupiter.api.AfterEach;
@@ -59,17 +55,17 @@ import org.mockito.junit.jupiter.MockitoExtension;
 public class GetShomeiTrieLogMetadataTests {
 
   @Mock TrieLogProvider mockProvider;
-  ShomeiContext ctx = TestShomeiContext.create();
-  ZkTrieLogService trieLogService = spy(new ZkTrieLogService(ctx));
+  @Mock TrieLogService trieLogService;
 
   MockJsonRpcHttpVerticle verticle;
   WebClient client;
 
   @BeforeEach
   public void setup(Vertx vertx, VertxTestContext testContext) {
-    ctx.setZkTrieLogService(trieLogService).setZkTrieLogFactory(new ZkTrieLogFactory(ctx));
+    final ShomeiGetTrieLogMetadata getTrieLogMetadata = new ShomeiGetTrieLogMetadata();
+    getTrieLogMetadata.init(trieLogService);
 
-    verticle = new MockJsonRpcHttpVerticle(List.of(new ShomeiGetTrieLogMetadata(ctx)));
+    verticle = new MockJsonRpcHttpVerticle(List.of(getTrieLogMetadata));
     // start verticle
     vertx.deployVerticle(verticle).onComplete(testContext.succeedingThenComplete());
     client = WebClient.create(vertx);

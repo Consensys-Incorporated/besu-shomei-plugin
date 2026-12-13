@@ -18,7 +18,6 @@ import net.consensys.shomei.context.ShomeiContext;
 
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.hyperledger.besu.plugin.services.TrieLogService;
 import org.hyperledger.besu.plugin.services.trielogs.TrieLogEvent;
@@ -27,21 +26,19 @@ import org.hyperledger.besu.plugin.services.trielogs.TrieLogProvider;
 
 public class ZkTrieLogService implements TrieLogService {
   private final ShomeiContext ctx;
+  // Besu can deliver the genesis trielog while it builds the controller, before any plugin's
+  // start(), so the observer and its HTTP client must exist from registration.
+  private final ZkTrieLogObserver observer;
+  private TrieLogProvider trieLogProvider = null;
 
   public ZkTrieLogService(ShomeiContext ctx) {
     this.ctx = ctx;
+    this.observer = new ZkTrieLogObserver(ctx);
   }
-
-  private final AtomicReference<ZkTrieLogObserver> observer = new AtomicReference<>();
-  private TrieLogProvider trieLogProvider = null;
 
   @Override
   public List<TrieLogEvent.TrieLogObserver> getObservers() {
-    // initialize observer late so we are assured we have gotten pico cli params from besu
-    if (observer.get() == null) {
-      observer.compareAndSet(null, new ZkTrieLogObserver(ctx));
-    }
-    return List.of(observer.get());
+    return List.of(observer);
   }
 
   @Override
@@ -57,5 +54,10 @@ public class ZkTrieLogService implements TrieLogService {
   @Override
   public TrieLogProvider getTrieLogProvider() {
     return trieLogProvider;
+  }
+
+  /** Releases the observer's HTTP client. Called from the plugin's stop(). */
+  public void close() {
+    observer.close();
   }
 }

@@ -26,7 +26,7 @@ public class ShomeiCliOptions {
 
   public static final int DEFAULT_SHOMEI_HTTP_PORT = 8888;
 
-  public static final boolean DEFAULT_ENABLE_ZKTRACER = true;
+  public static final boolean DEFAULT_ENABLE_ZKTRACER = false;
 
   public static final int DEFAULT_SHOMEI_SKIP_UNTIL_BLOCK = 1;
 
